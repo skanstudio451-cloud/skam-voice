@@ -180,7 +180,13 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(200); return res.end('ok');
   }
   fs.readFile(path.join(__dirname, 'index.html'), (e, d) => {
-    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(d);
+    // بدون كاش: عشان اللاعبين ياخذون آخر نسخة من الصفحة مباشرة بعد أي تحديث
+    res.writeHead(200, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-store, no-cache, must-revalidate',
+      'Pragma': 'no-cache',
+    });
+    res.end(d);
   });
 });
 
