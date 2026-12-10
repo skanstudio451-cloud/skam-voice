@@ -118,7 +118,7 @@ wrap.addEventListener('mousemove', e => {
 });
 wrap.addEventListener('mouseleave', () => card.style.transform = '');
 
-let ws, stream, ctx, myMuted = false, currentTrack = null;
+let ws, stream, ctx, myMuted = false, currentTrack = null, myId = null;
 const pcs = {}, nodes = {}, names = {}, vols = {}, pmute = {};
 let lastVol = Date.now();
 
@@ -173,14 +173,15 @@ function connect() {
       for (const id of Object.keys(pcs)) closePeer(id);   // تنظيف أي اتصالات قديمة بعد إعادة الاتصال
       lastVol = Date.now();
       setMuted(false);
-      for (const p of m.peers) { names[p.userId] = p.name; pmute[p.userId] = p.muted; await call(p.userId); }
+      myId = m.me.userId;
+      for (const p of m.peers) { names[p.userId] = p.name; pmute[p.userId] = p.muted; }
       renderPeers();
     }
     else if (m.type === 'peer-join') { names[m.peer.userId] = m.peer.name; renderPeers(); }
     else if (m.type === 'peer-leave') { closePeer(m.userId); renderPeers(); }
     else if (m.type === 'peer-mute') { pmute[m.userId] = m.muted; renderPeers(); }
     else if (m.type === 'muted') { setMuted(m.muted, true); }
-    else if (m.type === 'vol') { lastVol = Date.now(); for (const k in vols) delete vols[k]; Object.assign(vols, m.vols); applyVols(); renderPeers(); }
+    else if (m.type === 'vol') { lastVol = Date.now(); for (const k in vols) delete vols[k]; Object.assign(vols, m.vols); setLinks(m.links); applyVols(); renderPeers(); }
     else if (m.type === 'signal') { await onSignal(m.from, m.data); }
   };
   ws.onclose = () => { if (stream && stream.active) setTimeout(connect, 2000); };
@@ -197,6 +198,8 @@ function setMuted(v, fromServer) {
 $('mute').onclick = () => setMuted(!myMuted);
 
 // ===== WebRTC =====
+// مهم للأعداد الكبيرة: نفتح اتصال صوت فقط مع اللاعبين اللي السيرفر يقول إنهم قريبين منك،
+// ونقفل الباقي. وفيه إعادة محاولة تلقائية لأي اتصال يفشل أو يعلق.
 function dropAudio(id) {
   const n = nodes[id];
   if (!n) return;
@@ -204,40 +207,85 @@ function dropAudio(id) {
   try { n.a.pause(); n.a.srcObject = null; } catch {}
   delete nodes[id];
 }
-function makePC(id) {
-  if (pcs[id]) { try { pcs[id].close(); } catch {} dropAudio(id); }   // لا نخلي اتصالين لنفس اللاعب
-  const pc = new RTCPeerConnection(ICE); pcs[id] = pc;
-  pc.addTrack(currentTrack || stream.getAudioTracks()[0], stream);   // الصوت الحالي (طبيعي أو معدّل)
+
+const st = {};                 // [id] = { polite, makingOffer, since, tries }
+const pendingIce = {}, queues = {}, need = new Set(), dropAt = {};
+const sig = (to, data) => ws && ws.readyState === 1 && ws.send(JSON.stringify({ type: 'signal', to, data }));
+
+// نخفّض جودة الإرسال شوي: يقلّل الضغط على الجهاز والنت لما يكون فيه اتصالات كثيرة
+function limitBitrate(pc) {
+  for (const sdr of pc.getSenders()) {
+    if (!sdr.track || sdr.track.kind !== 'audio') continue;
+    const prm = sdr.getParameters();
+    prm.encodings = (prm.encodings && prm.encodings.length) ? prm.encodings : [{}];
+    prm.encodings[0].maxBitrate = 24000;
+    sdr.setParameters(prm).catch(() => {});
+  }
+}
+
+function startPeer(id) {
+  if (!stream || !ctx) return null;
+  if (pcs[id]) { try { pcs[id].close(); } catch {} dropAudio(id); }
+  const pc = new RTCPeerConnection(ICE);
+  pcs[id] = pc;
+  const s0 = st[id] || { tries: 0 };
+  st[id] = { polite: Number(myId) > Number(id), makingOffer: false, since: Date.now(), tries: s0.tries || 0 };
+  pendingIce[id] = [];
+
+  pc.addTrack(currentTrack || stream.getAudioTracks()[0], stream);
   pc.onicecandidate = e => e.candidate && sig(id, { ice: e.candidate });
+
+  pc.onnegotiationneeded = async () => {
+    if (pcs[id] !== pc) return;
+    try {
+      st[id].makingOffer = true;
+      await pc.setLocalDescription();
+      sig(id, { sdp: pc.localDescription });
+    } catch {} finally { st[id].makingOffer = false; }
+  };
+
+  pc.oniceconnectionstatechange = () => {
+    if (pcs[id] === pc && pc.iceConnectionState === 'failed') { try { pc.restartIce(); } catch {} }
+  };
+
   pc.onconnectionstatechange = () => {
     if (pcs[id] !== pc) return;
-    if ((pc.connectionState === 'failed' || pc.connectionState === 'disconnected') && callers.has(id)) {
-      setTimeout(() => { if (pcs[id] === pc && pc.connectionState !== 'connected' && ws.readyState === 1) call(id).catch(() => {}); }, 2500);
-    }
+    st[id].since = Date.now();
+    if (pc.connectionState === 'connected') { st[id].tries = 0; limitBitrate(pc); }
+    renderPeers();
   };
+
   pc.ontrack = e => {
     dropAudio(id);
-    const s = e.streams[0];
-    const a = new Audio(); a.srcObject = s; a.muted = true; a.play().catch(() => {}); // ضروري لكروم
-    const src = ctx.createMediaStreamSource(s), g = ctx.createGain();
+    const s2 = e.streams[0];
+    const a = new Audio(); a.srcObject = s2; a.muted = true; a.play().catch(() => {}); // ضروري لكروم
+    const src = ctx.createMediaStreamSource(s2), g = ctx.createGain();
     g.gain.value = vols[id] ?? 0; src.connect(g); g.connect(ctx.destination);
     nodes[id] = { a, src, g };
   };
   return pc;
 }
-const sig = (to, data) => ws.readyState === 1 && ws.send(JSON.stringify({ type: 'signal', to, data }));
-const queues = {}, pendingIce = {}, callers = new Set();
 
-async function call(id) {
-  callers.add(id);
-  const pc = makePC(id);
-  await pc.setLocalDescription(await pc.createOffer());
-  sig(id, { sdp: pc.localDescription });
+// قائمة القريبين من السيرفر: نفتح الناقص ونقفل البعيد (بعد مهلة قصيرة عشان ما يصير فتح/قفل متكرر)
+function setLinks(list) {
+  if (!Array.isArray(list)) return;
+  need.clear();
+  for (const id of list) need.add(String(id));
+  for (const id of need) {
+    delete dropAt[id];
+    if (!pcs[id]) startPeer(id);
+  }
+  const now = Date.now();
+  for (const id of Object.keys(pcs)) {
+    if (need.has(id)) continue;
+    if (!dropAt[id]) dropAt[id] = now;
+    else if (now - dropAt[id] > 6000) closePeer(id);
+  }
 }
 
-// نعالج رسائل كل لاعب بالترتيب (بدون تداخل) ونحفظ ICE اللي يوصل قبل SDP — هذا كان سبب إن بعض الأزواج ما يسمعون بعض
+// مفاوضة مثالية (Perfect Negotiation): تمنع تضارب العروض بين الطرفين
 function onSignal(from, d) {
-  queues[from] = (queues[from] || Promise.resolve()).then(() => handleSignal(from, d)).catch(() => {});
+  queues[from] = (queues[from] || Promise.resolve()).then(() => handleSignal(String(from), d)).catch(() => {});
   return queues[from];
 }
 async function flushIce(id, pc) {
@@ -246,41 +294,83 @@ async function flushIce(id, pc) {
   for (const c of list) { try { await pc.addIceCandidate(c); } catch {} }
 }
 async function handleSignal(from, d) {
-  let pc = pcs[from];
+  if (!pcs[from]) {
+    if (!d.sdp || d.sdp.type !== 'offer') { (pendingIce[from] = pendingIce[from] || []).push(d.ice); return; }
+    startPeer(from);
+  }
+  const pc = pcs[from], s = st[from];
+  if (!pc || !s) return;
+
   if (d.sdp) {
+    const collision = d.sdp.type === 'offer' && (s.makingOffer || pc.signalingState !== 'stable');
+    if (!s.polite && collision) return;            // الطرف غير المهذب يتجاهل العرض المتضارب
+    await pc.setRemoteDescription(d.sdp);
+    await flushIce(from, pc);
     if (d.sdp.type === 'offer') {
-      callers.delete(from);
-      pc = makePC(from);
-      await pc.setRemoteDescription(d.sdp);
-      await flushIce(from, pc);
-      await pc.setLocalDescription(await pc.createAnswer());
+      await pc.setLocalDescription();
       sig(from, { sdp: pc.localDescription });
-    } else if (pc && pc.signalingState === 'have-local-offer') {
-      await pc.setRemoteDescription(d.sdp);
-      await flushIce(from, pc);
     }
   } else if (d.ice) {
-    if (pc && pc.remoteDescription) { try { await pc.addIceCandidate(d.ice); } catch {} }
+    if (pc.remoteDescription) { try { await pc.addIceCandidate(d.ice); } catch {} }
     else (pendingIce[from] = pendingIce[from] || []).push(d.ice);
   }
 }
+
 function closePeer(id) {
   if (pcs[id]) { try { pcs[id].close(); } catch {} }
   dropAudio(id);
-  delete pcs[id]; delete vols[id]; delete names[id]; delete pmute[id]; delete pendingIce[id]; delete queues[id]; callers.delete(id);
+  delete pcs[id]; delete vols[id]; delete names[id]; delete pmute[id];
+  delete pendingIce[id]; delete queues[id]; delete st[id]; delete dropAt[id];
+  need.delete(id);
 }
+
+// حارس: أي اتصال مطلوب وما ضبط خلال ثواني، نعيد بناءه (هذا اللي كان يخلي بعض اللاعبين ما يسمعون أبداً)
+setInterval(() => {
+  if (!ws || ws.readyState !== 1 || !stream) return;
+  const now = Date.now();
+  for (const id of need) {
+    const pc = pcs[id];
+    if (!pc) { startPeer(id); continue; }
+    const s = st[id]; if (!s) continue;
+    const cs = pc.connectionState;
+    if (cs === 'connected') continue;
+    const wait = (s.polite ? 16000 : 10000) + Math.min(s.tries, 4) * 5000;
+    if (cs === 'failed' || now - s.since > wait) {
+      s.tries = (s.tries || 0) + 1;
+      startPeer(id);
+    }
+  }
+}, 3000);
+
 function applyVols() {
   for (const id in nodes) nodes[id].g.gain.setTargetAtTime(vols[id] ?? 0, ctx.currentTime, 0.1);
+}
+function liveLinks() {
+  let n = 0;
+  for (const id in pcs) if (pcs[id].connectionState === 'connected') n++;
+  return n;
+}
+function linkInfo(box) {   // سطر صغير يبيّن حالة الاتصالات (يساعدك تعرف إذا فيه مشكلة)
+  const d = document.createElement('div'); d.className = 'peer';
+  const ok = liveLinks(), want = need.size;
+  d.innerHTML = `<small style="color:${ok < want ? 'var(--warn,#e0a000)' : 'var(--mut)'}">اتصالات الصوت: ${ok} / ${want}</small>`;
+  box.appendChild(d);
 }
 function renderPeers() {
   const box = $('peers'); box.innerHTML = '';
   const ids = Object.keys(names).filter(id => (vols[id] ?? 0) > 0);
-  if (!ids.length) { box.innerHTML = '<div class="peer"><span style="color:var(--mut)">ما فيه أحد قريب</span></div>'; return; }
+  if (!ids.length) {
+    box.innerHTML = '<div class="peer"><span style="color:var(--mut)">ما فيه أحد قريب</span></div>';
+    linkInfo(box);
+    return;
+  }
   for (const id of ids) {
     const d = document.createElement('div'); d.className = 'peer';
-    d.innerHTML = `<span></span><div class="bar"><b style="width:${Math.round((vols[id] || 0) * 100)}%"></b></div><small>${pmute[id] ? '🔇' : '🎤'}</small>`;
+    const live = pcs[id] && pcs[id].connectionState === 'connected';
+    d.innerHTML = `<span></span><div class="bar"><b style="width:${Math.round((vols[id] || 0) * 100)}%"></b></div><small>${!live ? '⏳' : (pmute[id] ? '🔇' : '🎤')}</small>`;
     d.firstChild.textContent = names[id]; box.appendChild(d);
   }
+  linkInfo(box);
 }
 // مؤشر مستوى الصوت
 function meter() {
