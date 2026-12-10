@@ -218,7 +218,7 @@ function dropAudio(id) {
 
 const st = {};                 // [id] = { polite, makingOffer, since, tries }
 const pendingIce = {}, queues = {}, need = new Set(), dropAt = {};
-const sig = (to, data) => ws && ws.readyState === 1 && ws.send(JSON.stringify({ type: 'signal', to, data }));
+const sig = (to, data) => ws && ws.readyState === 1 && ws.send(JSON.stringify({ type: 'signal', to: Number(to), data }));
 
 // نخفّض جودة الإرسال شوي: يقلّل الضغط على الجهاز والنت لما يكون فيه اتصالات كثيرة
 function limitBitrate(pc) {
