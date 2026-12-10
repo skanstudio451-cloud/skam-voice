@@ -14,7 +14,7 @@ const RANGES = {
 const SPK = { full: 3, max: 25 }; // مدى سماع السبيكر حول صاحب الجوال
 
 // أقصى عدد اتصالات صوتية لكل لاعب (يحمي الأجهزة الضعيفة لما يكون التجمّع كبير)
-const MAX_LINKS = +process.env.MAX_LINKS || 35;
+const MAX_LINKS = +process.env.MAX_LINKS || 14;
 const LINK_MARGIN = 1.15;  // هامش بسيط فوق المدى عشان الاتصال يكون جاهز قبل ما يقرب
 
 const players = new Map(); // token -> {userId,name,pos,muted,mode,ws,code,server}
@@ -130,9 +130,14 @@ function addFail(ip) {
 }
 setInterval(() => { for (const [ip, e] of fails) if (Date.now() > e.reset) fails.delete(ip); }, 60 * 1000);
 
+const VERSION = 'v4-links';   // افتح /api/version عشان تتأكد أن آخر نسخة منشورة
+
 const json = (res, code, o) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
 
 const server = http.createServer(async (req, res) => {
+  if (req.method === 'GET' && req.url === '/api/version') {
+    return json(res, 200, { version: VERSION, players: players.size, online: connected().length, up: Math.round(process.uptime()) });
+  }
   if (req.method === 'GET' && req.url.startsWith('/api/resolve')) {
     const ip = clientIp(req);
     if (blocked(ip)) return json(res, 429, { error: 'many' });
@@ -164,7 +169,7 @@ const server = http.createServer(async (req, res) => {
     }
     const states = {};
     for (const [t, o] of players) if (o.server === sid) states[t] = { connected: !!o.ws, muted: o.muted };
-    pushVolumes(sid);
+    try { pushVolumes(sid); } catch (e) { console.error('pushVolumes failed:', e && e.message); }
     return json(res, 200, { states });
   }
   if (req.method === 'POST' && (req.url === '/api/mute' || req.url === '/api/toggle')) {
@@ -218,4 +223,7 @@ wss.on('connection', (ws, req) => {
   });
 });
 
-server.listen(PORT, () => console.log('SKAM Voice running on :' + PORT));
+process.on('uncaughtException', e => console.error('uncaught:', e && e.stack || e));
+process.on('unhandledRejection', e => console.error('unhandled:', e && e.stack || e));
+
+server.listen(PORT, () => console.log('SKAM Voice ' + VERSION + ' running on :' + PORT));
