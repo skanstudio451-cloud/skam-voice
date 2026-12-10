@@ -22,7 +22,7 @@ const callsBy = new Map(); // serverId -> [{a,b,spkA,spkB}]
 const listensBy = new Map(); // serverId -> [{listener,target}]  (مراقبة باتجاه واحد)
 
 const send = (ws, o) => ws && ws.readyState === 1 && ws.send(JSON.stringify(o));
-const byUserId = id => [...players.values()].find(p => p.userId === id);
+const byUserId = id => [...players.values()].find(p => p.userId === Number(id));
 const connected = () => [...players.values()].filter(p => p.ws);
 const mates = me => connected().filter(p => p !== me && p.server === me.server);
 const dist = (a, b) => Math.hypot(a.pos[0]-b.pos[0], a.pos[1]-b.pos[1], a.pos[2]-b.pos[2]);
@@ -130,7 +130,7 @@ function addFail(ip) {
 }
 setInterval(() => { for (const [ip, e] of fails) if (Date.now() > e.reset) fails.delete(ip); }, 60 * 1000);
 
-const VERSION = 'v4-links';   // افتح /api/version عشان تتأكد أن آخر نسخة منشورة
+const VERSION = 'v5-fix-signal';   // افتح /api/version عشان تتأكد أن آخر نسخة منشورة
 
 const json = (res, code, o) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
 
