@@ -13,6 +13,10 @@ const RANGES = {
 };
 const SPK = { full: 3, max: 25 }; // مدى سماع السبيكر حول صاحب الجوال
 
+// أقصى عدد اتصالات صوتية لكل لاعب (يحمي الأجهزة الضعيفة لما يكون التجمّع كبير)
+const MAX_LINKS = +process.env.MAX_LINKS || 35;
+const LINK_MARGIN = 1.15;  // هامش بسيط فوق المدى عشان الاتصال يكون جاهز قبل ما يقرب
+
 const players = new Map(); // token -> {userId,name,pos,muted,mode,ws,code,server}
 const callsBy = new Map(); // serverId -> [{a,b,spkA,spkB}]
 const listensBy = new Map(); // serverId -> [{listener,target}]  (مراقبة باتجاه واحد)
@@ -24,11 +28,53 @@ const mates = me => connected().filter(p => p !== me && p.server === me.server);
 const dist = (a, b) => Math.hypot(a.pos[0]-b.pos[0], a.pos[1]-b.pos[1], a.pos[2]-b.pos[2]);
 const fall = (d, r) => d <= r.full ? 1 : d >= r.max ? 0 : Math.pow(1 - (d - r.full) / (r.max - r.full), 2);
 
+// مين يحتاج اتصال WebRTC مع مين: فقط القريبين (أو مكالمة/تنصت)، وبحد أقصى لكل لاعب.
+// النتيجة متماثلة: لو A موصول بـ B فـ B موصول بـ A، عشان ما يصير فتح وقفل متكرر.
+function computeLinks(list, calls, listens) {
+  const links = new Map(list.map(p => [p.userId, []]));
+  if (list.length < 2) return links;
+  const byId = new Map(list.map(p => [p.userId, p]));
+
+  const forced = new Set();
+  const key = (x, y) => x < y ? x + ':' + y : y + ':' + x;
+  for (const c of calls) {
+    if (byId.has(c.a) && byId.has(c.b)) forced.add(key(c.a, c.b));
+    for (const x of list) {   // السبيكر: اللي حول صاحب الجوال يحتاج يسمع الطرف الثاني
+      if (x.userId === c.a || x.userId === c.b) continue;
+      const A = byId.get(c.a), B = byId.get(c.b);
+      if (c.spkA && A && B && dist(x, A) < SPK.max) forced.add(key(x.userId, B.userId));
+      if (c.spkB && A && B && dist(x, B) < SPK.max) forced.add(key(x.userId, A.userId));
+    }
+  }
+  for (const l of listens) if (byId.has(l.listener) && byId.has(l.target)) forced.add(key(l.listener, l.target));
+
+  const pairs = [];
+  for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {
+    const a = list[i], b = list[j];
+    const d = dist(a, b);
+    const reach = Math.max((RANGES[a.mode] || RANGES[2]).max, (RANGES[b.mode] || RANGES[2]).max) * LINK_MARGIN;
+    const isForced = forced.has(key(a.userId, b.userId));
+    if (isForced || d <= reach) pairs.push({ a, b, d: isForced ? -1 : d });
+  }
+  pairs.sort((x, y) => x.d - y.d);   // الأقرب أولاً
+
+  const deg = new Map();
+  for (const p of pairs) {
+    const da = deg.get(p.a.userId) || 0, db = deg.get(p.b.userId) || 0;
+    if (da >= MAX_LINKS || db >= MAX_LINKS) continue;
+    deg.set(p.a.userId, da + 1); deg.set(p.b.userId, db + 1);
+    links.get(p.a.userId).push(p.b.userId);
+    links.get(p.b.userId).push(p.a.userId);
+  }
+  return links;
+}
+
 function pushVolumes(sid) {
   const list = connected().filter(p => p.server === sid);
   const calls = callsBy.get(sid) || [];
   const listens = listensBy.get(sid) || [];
   const byId = new Map(list.map(p => [p.userId, p]));
+  const links = computeLinks(list, calls, listens);
   for (const a of list) {
     const vols = {};
     for (const b of list) {
@@ -47,7 +93,11 @@ function pushVolumes(sid) {
     for (const l of listens) {                         // المراقب يسمع هدفه بصوت كامل (اتجاه واحد)
       if (l.listener === a.userId && byId.get(l.target)) vols[l.target] = 1;
     }
-    send(a.ws, { type: 'vol', vols });
+    // ما نسمع إلا اللي عندنا معه اتصال فعلاً (عشان القائمة ما تكذب على اللاعب)
+    const mine = links.get(a.userId) || [];
+    const set = new Set(mine);
+    for (const k of Object.keys(vols)) if (!set.has(+k)) delete vols[k];
+    send(a.ws, { type: 'vol', vols, links: mine });
   }
 }
 
@@ -130,7 +180,18 @@ const server = http.createServer(async (req, res) => {
 });
 
 const wss = new WebSocketServer({ server });
+// نبضة: نتخلص من الاتصالات الميتة بدل ما تبقى لاعبين وهميين يحاول الباقي يتصل فيهم
+setInterval(() => {
+  for (const ws of wss.clients) {
+    if (ws.isAlive === false) { try { ws.terminate(); } catch {} continue; }
+    ws.isAlive = false;
+    try { ws.ping(); } catch {}
+  }
+}, 25000);
+
 wss.on('connection', (ws, req) => {
+  ws.isAlive = true;
+  ws.on('pong', () => { ws.isAlive = true; });
   const token = new URL(req.url, 'http://x').searchParams.get('t');
   const me = players.get(token);
   if (!me) { send(ws, { type: 'error', msg: 'الرابط غير صالح أو انتهى. ادخل الماب وخذ رابط جديد.' }); return ws.close(); }
