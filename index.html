@@ -171,6 +171,7 @@ function connect() {
       $('start').classList.add('hide'); $('live').classList.remove('hide');
       $('who').textContent = m.me.name + '  (@' + m.me.userId + ')';
       for (const id of Object.keys(pcs)) closePeer(id);   // تنظيف أي اتصالات قديمة بعد إعادة الاتصال
+      need.clear();
       lastVol = Date.now();
       setMuted(false);
       myId = m.me.userId;
@@ -178,10 +179,17 @@ function connect() {
       renderPeers();
     }
     else if (m.type === 'peer-join') { names[m.peer.userId] = m.peer.name; renderPeers(); }
-    else if (m.type === 'peer-leave') { closePeer(m.userId); renderPeers(); }
+    else if (m.type === 'peer-leave') { removePeer(String(m.userId)); renderPeers(); }
     else if (m.type === 'peer-mute') { pmute[m.userId] = m.muted; renderPeers(); }
     else if (m.type === 'muted') { setMuted(m.muted, true); }
-    else if (m.type === 'vol') { lastVol = Date.now(); for (const k in vols) delete vols[k]; Object.assign(vols, m.vols); setLinks(m.links); applyVols(); renderPeers(); }
+    else if (m.type === 'vol') {
+      lastVol = Date.now();
+      for (const k in vols) delete vols[k];
+      Object.assign(vols, m.vols);
+      // لو السيرفر قديم وما يرسل قائمة الروابط: نرجع للطريقة القديمة (نتصل بكل اللي نسمعه)
+      setLinks(Array.isArray(m.links) ? m.links : Object.keys(vols).filter(id => (vols[id] || 0) > 0));
+      applyVols(); renderPeers();
+    }
     else if (m.type === 'signal') { await onSignal(m.from, m.data); }
   };
   ws.onclose = () => { if (stream && stream.active) setTimeout(connect, 2000); };
@@ -269,6 +277,7 @@ function startPeer(id) {
 // قائمة القريبين من السيرفر: نفتح الناقص ونقفل البعيد (بعد مهلة قصيرة عشان ما يصير فتح/قفل متكرر)
 function setLinks(list) {
   if (!Array.isArray(list)) return;
+  if (!myId) return;                 // ننتظر hello أول
   need.clear();
   for (const id of list) need.add(String(id));
   for (const id of need) {
@@ -316,12 +325,17 @@ async function handleSignal(from, d) {
   }
 }
 
+// نقفل الاتصال فقط (اللاعب ممكن يرجع يقرب، فنبقي اسمه)
 function closePeer(id) {
   if (pcs[id]) { try { pcs[id].close(); } catch {} }
   dropAudio(id);
-  delete pcs[id]; delete vols[id]; delete names[id]; delete pmute[id];
-  delete pendingIce[id]; delete queues[id]; delete st[id]; delete dropAt[id];
+  delete pcs[id]; delete pendingIce[id]; delete queues[id]; delete st[id]; delete dropAt[id];
   need.delete(id);
+}
+// اللاعب طلع من السيرفر: نشيل كل أثره
+function removePeer(id) {
+  closePeer(id);
+  delete vols[id]; delete names[id]; delete pmute[id];
 }
 
 // حارس: أي اتصال مطلوب وما ضبط خلال ثواني، نعيد بناءه (هذا اللي كان يخلي بعض اللاعبين ما يسمعون أبداً)
