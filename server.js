@@ -75,10 +75,14 @@ function pushVolumes(sid) {
   const listens = listensBy.get(sid) || [];
   const byId = new Map(list.map(p => [p.userId, p]));
   const links = computeLinks(list, calls, listens);
+
+  // نحسب الجدول كامل أول: كم يسمع كل لاعب كل لاعب
+  const all = new Map();
   for (const a of list) {
     const vols = {};
     for (const b of list) {
       if (a === b) continue;
+      // المدى يتبع مدى صوت المتكلم (همس / عادي / صياح)
       vols[b.userId] = +fall(dist(a, b), RANGES[b.mode] || RANGES[2]).toFixed(3);
     }
     for (const c of calls) {
@@ -94,10 +98,20 @@ function pushVolumes(sid) {
       if (l.listener === a.userId && byId.get(l.target)) vols[l.target] = 1;
     }
     // ما نسمع إلا اللي عندنا معه اتصال فعلاً (عشان القائمة ما تكذب على اللاعب)
-    const mine = links.get(a.userId) || [];
-    const set = new Set(mine);
+    const set = new Set(links.get(a.userId) || []);
     for (const k of Object.keys(vols)) if (!set.has(+k)) delete vols[k];
-    send(a.ws, { type: 'vol', vols, links: mine });
+    all.set(a.userId, vols);
+  }
+
+  for (const a of list) {
+    const vols = all.get(a.userId) || {};
+    // heard = كم يسمعك هو. يخلي اللاعب يعرف إذا الطرف الثاني ما يسمعه وليش
+    const heard = {};
+    for (const b of (links.get(a.userId) || [])) {
+      const other = all.get(b) || {};
+      heard[b] = other[a.userId] || 0;
+    }
+    send(a.ws, { type: 'vol', vols, heard, mode: a.mode || 2, links: links.get(a.userId) || [] });
   }
 }
 
@@ -130,7 +144,7 @@ function addFail(ip) {
 }
 setInterval(() => { for (const [ip, e] of fails) if (Date.now() > e.reset) fails.delete(ip); }, 60 * 1000);
 
-const VERSION = 'v5-fix-signal';   // افتح /api/version عشان تتأكد أن آخر نسخة منشورة
+const VERSION = 'v6-two-way';   // افتح /api/version عشان تتأكد أن آخر نسخة منشورة
 
 const json = (res, code, o) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
 
