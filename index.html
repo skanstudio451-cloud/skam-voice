@@ -2,66 +2,142 @@
 <html lang="ar" dir="rtl">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0716">
 <title>SKAM Voice</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Tajawal:wght@400;500;700;800&display=swap" rel="stylesheet">
 <style>
-:root{--p:#a855f7;--p2:#7c3aed;--bg:#07040f;--card:#120a22;--tx:#f3e8ff;--mut:#9f8bc4}
-*{box-sizing:border-box;margin:0}
+:root{
+  --p:#7c4dff; --p2:#a582ff; --pd:#3a2282;
+  --panel:#100c1c; --glass:#161028; --card:#201838; --field:#18112c;
+  --txt:#ffffff; --sub:#beb2e1; --mut:#827896;
+  --ok:#56dc78; --red:#eb505f; --gold:#ffc850;
+  --line:rgba(124,77,255,.28);
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{height:100%}
-body{background:radial-gradient(ellipse at 50% 0%,#2a1050 0%,var(--bg) 60%);color:var(--tx);font-family:system-ui,"Segoe UI",Tahoma,sans-serif;overflow-x:hidden;display:flex;align-items:center;justify-content:center;padding:20px}
-.floor{position:fixed;left:-50%;right:-50%;bottom:-10%;height:55%;background:
- linear-gradient(var(--p2) 1px,transparent 1px) 0 0/60px 60px,
- linear-gradient(90deg,var(--p2) 1px,transparent 1px) 0 0/60px 60px;
- transform:perspective(400px) rotateX(70deg);opacity:.25;animation:g 4s linear infinite;mask-image:linear-gradient(transparent,#000 70%)}
-@keyframes g{to{background-position:0 60px}}
-.wrap{perspective:1000px;width:100%;max-width:420px;position:relative;z-index:1}
-.card{background:linear-gradient(160deg,#1a0f33,var(--card));border:1px solid #3b1f6b;border-radius:24px;padding:28px 24px;text-align:center;
- box-shadow:0 30px 80px #7c3aed40,0 0 0 1px #a855f720 inset;transform-style:preserve-3d;transition:transform .15s}
-.scene{width:90px;height:90px;margin:0 auto 22px;perspective:500px;transform:translateZ(50px)}
-.cube{width:100%;height:100%;position:relative;transform-style:preserve-3d;animation:r 9s linear infinite}
-.cube i{position:absolute;inset:0;border:2px solid var(--p);background:#7c3aed22;box-shadow:0 0 25px #a855f780 inset,0 0 15px #a855f760;display:flex;align-items:center;justify-content:center;font:900 38px/1 system-ui;color:#e9d5ff;font-style:normal}
-.cube i:nth-child(1){transform:translateZ(45px)}.cube i:nth-child(2){transform:rotateY(180deg) translateZ(45px)}
-.cube i:nth-child(3){transform:rotateY(90deg) translateZ(45px)}.cube i:nth-child(4){transform:rotateY(-90deg) translateZ(45px)}
-.cube i:nth-child(5){transform:rotateX(90deg) translateZ(45px)}.cube i:nth-child(6){transform:rotateX(-90deg) translateZ(45px)}
-@keyframes r{from{transform:rotateX(-20deg) rotateY(0)}to{transform:rotateX(-20deg) rotateY(360deg)}}
-h1{font-size:34px;letter-spacing:2px;background:linear-gradient(90deg,#e9d5ff,var(--p),#6d28d9);-webkit-background-clip:text;background-clip:text;color:transparent;transform:translateZ(30px);direction:ltr}
-p.sub{color:var(--mut);margin:8px 0 22px;font-size:14px;line-height:1.7}
-button{font:700 17px system-ui;border:0;border-radius:14px;padding:15px 20px;width:100%;cursor:pointer;color:#fff;transition:transform .12s,box-shadow .12s;transform:translateZ(25px)}
-.main{background:linear-gradient(135deg,var(--p),var(--p2));box-shadow:0 8px 0 #4c1d95,0 14px 30px #7c3aed70}
-.main:active{transform:translateY(6px) translateZ(25px);box-shadow:0 2px 0 #4c1d95}
-.off{background:linear-gradient(135deg,#dc2626,#7f1d1d);box-shadow:0 8px 0 #450a0a,0 14px 30px #dc262660}
-.off:active{transform:translateY(6px);box-shadow:0 2px 0 #450a0a}
-.status{display:flex;align-items:center;justify-content:center;gap:8px;margin-bottom:18px;font-size:15px}
-.dot{width:10px;height:10px;border-radius:50%;background:#22c55e;box-shadow:0 0 10px #22c55e}
-.dot.m{background:#ef4444;box-shadow:0 0 10px #ef4444}
-.meter{height:6px;background:#2a1650;border-radius:9px;overflow:hidden;margin:0 0 18px}
-.meter b{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--p2),#e9d5ff);transition:width .08s}
-.list{margin-top:20px;text-align:right;font-size:14px}
-.list h3{font-size:13px;color:var(--mut);margin-bottom:8px;font-weight:600}
-.peer{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:10px;background:#1b0f35;margin-bottom:6px}
-.peer span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.bar{width:60px;height:5px;background:#2a1650;border-radius:9px;overflow:hidden}
-.bar b{display:block;height:100%;background:var(--p);width:0;transition:width .3s}
-.alt{background:linear-gradient(135deg,#4c1d95,#1e1b4b);box-shadow:0 8px 0 #1e1b4b,0 14px 30px #4f46e540;margin-top:16px}
-.alt:active{transform:translateY(6px);box-shadow:0 2px 0 #1e1b4b}
-.fxgrid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:14px 0 6px}
-button.fx{padding:14px 6px;font-size:15px;background:#1b0f35;border:2px solid #3b1f6b;box-shadow:none;transform:none;border-radius:14px}
-button.fx.on{border-color:var(--p);background:linear-gradient(135deg,#6d28d9,#4c1d95);box-shadow:0 0 18px #a855f780}
-button.sm{padding:11px 12px;font-size:14px;background:#1b0f35;border:2px solid #3b1f6b;box-shadow:none;transform:none;margin-top:10px;border-radius:12px}
-button.sm.on{border-color:#22c55e}
-input.code{width:100%;background:#1b0f35;border:2px solid #3b1f6b;border-radius:14px;color:#f3e8ff;text-align:center;font:800 30px/1 ui-monospace,Consolas,monospace;letter-spacing:8px;padding:14px 10px;margin-bottom:14px;text-transform:uppercase;outline:none;direction:ltr}
-input.code:focus{border-color:var(--p)}
-.err{color:#fca5a5;margin-top:14px;font-size:14px}
-.hint{margin-top:16px;color:var(--mut);font-size:13px}
-.hide{display:none}
+body{
+  margin:0; font-family:'Tajawal',system-ui,sans-serif; color:var(--txt);
+  background:#07040f; display:flex; align-items:center; justify-content:center;
+  padding:18px; overflow-x:hidden;
+}
+body::before{
+  content:''; position:fixed; inset:-30% -10% auto -10%; height:85vh; pointer-events:none;
+  background:radial-gradient(60% 60% at 50% 30%, rgba(124,77,255,.30), rgba(124,77,255,0) 70%);
+  filter:blur(10px);
+}
+body::after{
+  content:''; position:fixed; inset:0; pointer-events:none; opacity:.35;
+  background:
+    linear-gradient(to top, rgba(124,77,255,.10), transparent 40%),
+    repeating-linear-gradient(0deg, transparent 0 38px, rgba(124,77,255,.05) 38px 39px),
+    repeating-linear-gradient(90deg, transparent 0 38px, rgba(124,77,255,.05) 38px 39px);
+  mask-image:linear-gradient(to top, #000, transparent 55%);
+}
+.wrap{position:relative; z-index:1; width:100%; display:flex; justify-content:center}
+.card{
+  width:min(440px,100%); background:linear-gradient(180deg,#140f26,var(--panel));
+  border:1.5px solid var(--line); border-radius:26px; padding:26px 22px 22px;
+  box-shadow:0 30px 80px rgba(0,0,0,.65), 0 0 60px rgba(124,77,255,.16), inset 0 1px 0 rgba(255,255,255,.05);
+  text-align:center; position:relative; overflow:hidden;
+}
+.card::before{
+  content:''; position:absolute; top:-120px; left:50%; transform:translateX(-50%);
+  width:320px; height:240px; border-radius:50%; pointer-events:none;
+  background:radial-gradient(circle, rgba(124,77,255,.45), transparent 65%); filter:blur(28px);
+}
+.logo{
+  width:74px; height:74px; margin:2px auto 12px; border-radius:50%; position:relative;
+  background:linear-gradient(160deg,var(--p),var(--pd));
+  display:flex; align-items:center; justify-content:center; font-size:32px;
+  box-shadow:0 10px 30px rgba(124,77,255,.45), inset 0 1px 0 rgba(255,255,255,.25);
+}
+.logo span{animation:float 3.2s ease-in-out infinite}
+@keyframes float{50%{transform:translateY(-3px)}}
+h1{margin:0 0 4px; font-size:27px; font-weight:800; letter-spacing:.3px}
+h1 b{color:var(--p2); font-weight:800}
+.sub{margin:0 0 16px; font-size:14px; font-weight:500; color:var(--sub); line-height:1.75}
+.hint{margin:12px 0 0; font-size:12px; color:var(--mut); line-height:1.7}
+.hide{display:none !important}
+
+.code{
+  width:100%; height:62px; margin:4px 0 12px; text-align:center;
+  background:var(--field); color:var(--p2); border:1.5px solid rgba(124,77,255,.5);
+  border-radius:16px; font-family:'Tajawal',sans-serif; font-size:30px; font-weight:800;
+  letter-spacing:9px; text-indent:9px; outline:none; transition:.15s;
+}
+.code::placeholder{color:#4b3f6b; letter-spacing:6px}
+.code:focus{border-color:var(--p); box-shadow:0 0 0 4px rgba(124,77,255,.18)}
+
+button{
+  font-family:'Tajawal',sans-serif; font-weight:700; cursor:pointer; border:none;
+  width:100%; border-radius:16px; transition:transform .12s, filter .15s, background .15s;
+}
+button:active{transform:scale(.98)}
+.main{
+  height:52px; font-size:17px; color:#fff; margin-top:2px;
+  background:linear-gradient(135deg,var(--p),#5a2fd6);
+  box-shadow:0 10px 26px rgba(124,77,255,.35), inset 0 1px 0 rgba(255,255,255,.22);
+}
+.main:hover{filter:brightness(1.08)}
+.off{
+  height:52px; font-size:17px; color:#fff; margin-top:2px;
+  background:linear-gradient(135deg,var(--red),#a3283a);
+  box-shadow:0 10px 26px rgba(235,80,95,.3), inset 0 1px 0 rgba(255,255,255,.2);
+}
+.alt{
+  height:46px; margin-top:10px; font-size:15px; color:var(--txt);
+  background:var(--card); border:1px solid var(--line);
+}
+.alt:hover{background:#28204a}
+.sm{
+  height:40px; margin-top:8px; font-size:13px; font-weight:500; color:var(--sub);
+  background:transparent; border:1px solid rgba(255,255,255,.1);
+}
+.sm.on{color:var(--p2); border-color:var(--p); background:rgba(124,77,255,.12)}
+
+.status{
+  display:flex; align-items:center; justify-content:center; gap:9px;
+  font-size:14px; font-weight:700; color:var(--sub); margin-bottom:12px;
+}
+.dot{width:11px;height:11px;border-radius:50%;background:var(--ok);box-shadow:0 0 12px var(--ok)}
+.dot.m{background:var(--red);box-shadow:0 0 12px var(--red)}
+.meter{height:9px;background:rgba(255,255,255,.07);border-radius:99px;overflow:hidden;margin-bottom:14px}
+.meter b{display:block;height:100%;width:0;border-radius:99px;background:linear-gradient(90deg,var(--p2),var(--ok));transition:width .07s}
+
+.list{margin-top:18px;text-align:right}
+.list h3{margin:0 0 8px;font-size:13px;font-weight:700;color:var(--mut)}
+#peers{display:flex;flex-direction:column;gap:7px;max-height:230px;overflow-y:auto}
+#peers::-webkit-scrollbar{width:5px}
+#peers::-webkit-scrollbar-thumb{background:rgba(124,77,255,.4);border-radius:9px}
+.peer{
+  display:flex;align-items:center;gap:9px;background:var(--glass);
+  border:1px solid rgba(255,255,255,.05); border-radius:13px; padding:9px 12px; font-size:13px; font-weight:500;
+}
+.peer>span{flex:0 0 auto;max-width:42%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.peer small{flex:0 0 auto;font-size:12px;color:var(--sub)}
+.bar{flex:1;height:7px;background:rgba(255,255,255,.07);border-radius:99px;overflow:hidden}
+.bar b{display:block;height:100%;background:linear-gradient(90deg,var(--p),var(--p2));border-radius:99px;transition:width .12s}
+
+.fxgrid{display:grid;grid-template-columns:repeat(2,1fr);gap:9px;margin:14px 0 4px}
+.fx{
+  height:46px;font-size:14px;color:var(--sub);background:var(--card);
+  border:1px solid rgba(255,255,255,.07);border-radius:14px;
+}
+.fx:hover{background:#28204a}
+.fx.on{color:#fff;background:linear-gradient(135deg,var(--p),var(--pd));border-color:transparent;box-shadow:0 8px 20px rgba(124,77,255,.3)}
+
+.err{margin-top:12px;font-size:13px;font-weight:500;color:var(--red);line-height:1.7}
+@media(max-width:420px){ .card{padding:22px 16px 18px;border-radius:22px} h1{font-size:24px} .code{font-size:26px;letter-spacing:7px} }
 </style>
 </head>
 <body>
-<div class="floor"></div>
 <div class="wrap">
   <div class="card" id="card">
-    <div class="scene"><div class="cube"><i>S</i><i>K</i><i>A</i><i>M</i><i>V</i><i>●</i></div></div>
-    <h1>SKAM Voice</h1>
+    <div class="logo"><span>🎙️</span></div>
+    <h1>SKAM <b>Voice</b></h1>
 
     <div id="start">
       <div id="codeBox" class="hide">
@@ -84,10 +160,11 @@ input.code:focus{border-color:var(--p)}
       <p class="hint">ارجع لروبلوكس — خلّ هذي الصفحة مفتوحة بالخلفية.</p>
       <div class="list"><h3>اللاعبين القريبين</h3><div id="peers"></div></div>
     </div>
+
     <div id="fxPanel" class="hide">
       <p class="sub" style="margin-bottom:0">🎭 غيّر صوتك<br>اللي حولك بيسمعونك بالصوت اللي تختاره</p>
       <div class="fxgrid" id="fxGrid"></div>
-      <button class="alt" id="fxReset" style="margin-top:8px">🔄 رجّع صوتي الطبيعي</button>
+      <button class="alt" id="fxReset">🔄 رجّع صوتي الطبيعي</button>
       <button class="sm" id="fxMon">🎧 اسمع نفسك: مقفل (استخدم سماعة)</button>
       <button class="sm" id="fxBack">← رجوع</button>
       <div class="err" id="fxErr"></div>
@@ -95,7 +172,6 @@ input.code:focus{border-color:var(--p)}
     <div class="err" id="err"></div>
   </div>
 </div>
-
 <script>
 const $ = id => document.getElementById(id);
 let token = new URLSearchParams(location.search).get('t');
