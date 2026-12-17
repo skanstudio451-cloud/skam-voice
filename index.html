@@ -1,3 +1,43 @@
+function liveLinks() {
+  let n = 0;
+  for (const id in pcs) if (pcs[id].connectionState === 'connected') n++;
+  return n;
+}
+const MODE_NAMES = { 1: 'همس (قريب جداً)', 2: 'عادي', 3: 'صياح (بعيد)' };
+function linkInfo(box) {
+  const d = document.createElement('div'); d.className = 'peer';
+  const ok = liveLinks(), want = need.size;
+  d.innerHTML = `<small style="color:var(--mut)">مدى صوتك: <b style="color:var(--p)">${MODE_NAMES[myMode] || 'عادي'}</b> · اتصالات الصوت: ${ok} / ${want}</small>`;
+  box.appendChild(d);
+}
+function renderPeers() {
+  const box = $('peers'); box.innerHTML = '';
+  // نعرض كل من تسمعه أو يسمعك (عشان تنكشف الحالات اللي من طرف واحد)
+  const ids = [...new Set([
+    ...Object.keys(vols).filter(id => (vols[id] ?? 0) > 0),
+    ...Object.keys(heardBy).filter(id => (heardBy[id] ?? 0) > 0),
+  ])];
+  if (!ids.length) {
+    box.innerHTML = '<div class="peer"><span style="color:var(--mut)">ما فيه أحد قريب</span></div>';
+    linkInfo(box);
+    return;
+  }
+  for (const id of ids) {
+    const d = document.createElement('div'); d.className = 'peer';
+    const live = pcs[id] && pcs[id].connectionState === 'connected';
+    const iHear = (vols[id] ?? 0) > 0;
+    const theyHear = (heardBy[id] ?? 0) > 0;
+    let tag;
+    if (!live) tag = '<small style="color:#e0a000">⏳ يتصل</small>';
+    else if (pmute[id]) tag = '<small>🔇 كاتم</small>';
+    else if (iHear && !theyHear) tag = '<small style="color:#e0a000" title="ارفع مدى صوتك أو اقترب">⬅️ ما يسمعك</small>';
+    else if (!iHear && theyHear) tag = '<small style="color:#e0a000" title="هو بعيد أو صوته همس">➡️ ما تسمعه</small>';
+    else tag = '<small>🎤</small>';
+    d.innerHTML = `<span></span><div class="bar"><b style="width:${Math.round((vols[id] || 0) * 100)}%"></b></div>${tag}`;
+    d.firstChild.textContent = names[id] || id; box.appendChild(d);
+  }
+  linkInfo(box);
+}
 <!DOCTYPE html>
 <html lang="ar" dir="rtl">
 <head>
@@ -118,7 +158,8 @@ wrap.addEventListener('mousemove', e => {
 });
 wrap.addEventListener('mouseleave', () => card.style.transform = '');
 
-let ws, stream, ctx, myMuted = false, currentTrack = null, myId = null;
+let ws, stream, ctx, myMuted = false, currentTrack = null, myId = null, myMode = 2;
+const heardBy = {};   // كم يسمعك كل لاعب (يجي من السيرفر)
 const pcs = {}, nodes = {}, names = {}, vols = {}, pmute = {};
 let lastVol = Date.now();
 
@@ -186,6 +227,9 @@ function connect() {
       lastVol = Date.now();
       for (const k in vols) delete vols[k];
       Object.assign(vols, m.vols);
+      for (const k in heardBy) delete heardBy[k];
+      if (m.heard) Object.assign(heardBy, m.heard);
+      if (m.mode) myMode = m.mode;
       // لو السيرفر قديم وما يرسل قائمة الروابط: نرجع للطريقة القديمة (نتصل بكل اللي نسمعه)
       setLinks(Array.isArray(m.links) ? m.links : Object.keys(vols).filter(id => (vols[id] || 0) > 0));
       applyVols(); renderPeers();
@@ -337,6 +381,28 @@ function removePeer(id) {
   closePeer(id);
   delete vols[id]; delete names[id]; delete pmute[id];
 }
+
+// حارس ثاني: الاتصال "متصل" لكن ما يوصل صوت فعلاً (هذي كانت تسبب: واحد يسمع وواحد ما يسمع)
+const rx = {};
+setInterval(async () => {
+  for (const id of Object.keys(pcs)) {
+    const pc = pcs[id];
+    if (!pc || pc.connectionState !== 'connected') { delete rx[id]; continue; }
+    if ((vols[id] ?? 0) <= 0 || pmute[id]) { delete rx[id]; continue; }
+    let packets = -1;
+    try {
+      const stats = await pc.getStats();
+      stats.forEach(r => { if (r.type === 'inbound-rtp' && r.kind === 'audio') packets = r.packetsReceived || 0; });
+    } catch { continue; }
+    if (packets < 0) continue;
+    const prev = rx[id];
+    if (prev && packets === prev.packets) {
+      prev.stall += 1;
+      const limit = (st[id] && st[id].polite) ? 6 : 3;   // المهذب ينتظر أكثر عشان ما يعيدون البناء سوا
+      if (prev.stall >= limit) { delete rx[id]; startPeer(id); }
+    } else rx[id] = { packets, stall: 0 };
+  }
+}, 3000);
 
 // حارس: أي اتصال مطلوب وما ضبط خلال ثواني، نعيد بناءه (هذا اللي كان يخلي بعض اللاعبين ما يسمعون أبداً)
 setInterval(() => {
