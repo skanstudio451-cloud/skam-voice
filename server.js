@@ -17,6 +17,11 @@ const SPK = { full: 3, max: 25 }; // مدى سماع السبيكر حول صا�
 const MAX_LINKS = +process.env.MAX_LINKS || 14;
 const LINK_MARGIN = 1.15;  // هامش بسيط فوق المدى عشان الاتصال يكون جاهز قبل ما يقرب
 
+// اختياري: خادم TURN خاص فيك من إعدادات Render (TURN_URLS مفصولة بفاصلة + TURN_USER + TURN_PASS)
+const TURN = process.env.TURN_URLS
+  ? [{ urls: process.env.TURN_URLS.split(',').map(x => x.trim()), username: process.env.TURN_USER || '', credential: process.env.TURN_PASS || '' }]
+  : [];
+
 const players = new Map(); // token -> {userId,name,pos,muted,mode,ws,code,server}
 const callsBy = new Map(); // serverId -> [{a,b,spkA,spkB}]
 const listensBy = new Map(); // serverId -> [{listener,target}]  (مراقبة باتجاه واحد)
@@ -69,6 +74,25 @@ function computeLinks(list, calls, listens) {
   return links;
 }
 
+// ===== الصوت الاحتياطي عبر السيرفر =====
+// لو الاتصال المباشر بين لاعبين ما ضبط (شبكة أحدهم تمنعه) يطلب المستمع الصوت من هنا.
+// ما نمرر إلا اللي مسموح له يسمعه فعلاً (vols > 0)، فما يقدر أحد يتنصت على البعيدين.
+const relayTargets = me => connected().filter(q =>
+  q !== me && q.server === me.server && q.relay && q.relay.has(me.userId) && q.vols && q.vols[me.userId] > 0);
+function updateRelayNeed(o) {
+  const on = !o.muted && relayTargets(o).length > 0;
+  if (o.relayOn !== on) { o.relayOn = on; send(o.ws, { type: 'relay-need', on }); }
+}
+function relayAudio(me, buf) {
+  if (me.muted || buf.length < 5 || buf.length > 400) return;
+  const sec = Math.floor(Date.now() / 1000);
+  if (me.rSec !== sec) { me.rSec = sec; me.rN = 0; }
+  if (++me.rN > 50) return;                       // 25 حزمة بالثانية هو الطبيعي
+  const head = Buffer.alloc(8); head.writeDoubleLE(me.userId, 0);
+  const pkt = Buffer.concat([head, buf]);
+  for (const q of relayTargets(me)) if (q.ws.readyState === 1 && q.ws.bufferedAmount < 32768) q.ws.send(pkt);
+}
+
 function pushVolumes(sid) {
   const list = connected().filter(p => p.server === sid);
   const calls = callsBy.get(sid) || [];
@@ -105,6 +129,7 @@ function pushVolumes(sid) {
 
   for (const a of list) {
     const vols = all.get(a.userId) || {};
+    a.vols = vols;
     // heard = كم يسمعك هو. يخلي اللاعب يعرف إذا الطرف الثاني ما يسمعه وليش
     const heard = {};
     for (const b of (links.get(a.userId) || [])) {
@@ -113,11 +138,13 @@ function pushVolumes(sid) {
     }
     send(a.ws, { type: 'vol', vols, heard, mode: a.mode || 2, links: links.get(a.userId) || [] });
   }
+  for (const a of list) updateRelayNeed(a);
 }
 
 function setMute(o, v) {
   o.muted = v;
   send(o.ws, { type: 'muted', muted: v });
+  updateRelayNeed(o);
   for (const q of mates(o)) send(q.ws, { type: 'peer-mute', userId: o.userId, muted: v });
 }
 
@@ -144,7 +171,7 @@ function addFail(ip) {
 }
 setInterval(() => { for (const [ip, e] of fails) if (Date.now() > e.reset) fails.delete(ip); }, 60 * 1000);
 
-const VERSION = 'v6-two-way';   // افتح /api/version عشان تتأكد أن آخر نسخة منشورة
+const VERSION = 'v7-relay';   // افتح /api/version عشان تتأكد أن آخر نسخة منشورة
 
 const json = (res, code, o) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
 
@@ -204,7 +231,7 @@ const server = http.createServer(async (req, res) => {
   });
 });
 
-const wss = new WebSocketServer({ server });
+const wss = new WebSocketServer({ server, maxPayload: 65536 });
 // نبضة: نتخلص من الاتصالات الميتة بدل ما تبقى لاعبين وهميين يحاول الباقي يتصل فيهم
 setInterval(() => {
   for (const ws of wss.clients) {
@@ -221,18 +248,27 @@ wss.on('connection', (ws, req) => {
   const me = players.get(token);
   if (!me) { send(ws, { type: 'error', msg: 'الرابط غير صالح أو انتهى. ادخل الماب وخذ رابط جديد.' }); return ws.close(); }
   if (me.ws) me.ws.close();
-  me.ws = ws; me.muted = false;
+  me.ws = ws; me.muted = false; me.relay = new Set(); me.vols = {}; me.relayOn = false;
   const peers = mates(me).map(p => ({ userId: p.userId, name: p.name, muted: p.muted }));
-  send(ws, { type: 'hello', me: { userId: me.userId, name: me.name }, peers });
+  send(ws, { type: 'hello', me: { userId: me.userId, name: me.name }, peers, ice: TURN });
   for (const q of mates(me)) send(q.ws, { type: 'peer-join', peer: { userId: me.userId, name: me.name } });
 
-  ws.on('message', raw => {
+  ws.on('error', () => {});
+  ws.on('message', (raw, isBinary) => {
+    if (me.ws !== ws) return;
+    if (isBinary) return relayAudio(me, raw);
     let m; try { m = JSON.parse(raw); } catch { return; }
+    if (!m) return;
     if (m.type === 'signal') {
       const t = byUserId(m.to);
       if (t && t.server === me.server) send(t.ws, { type: 'signal', from: me.userId, data: m.data });
     } else if (m.type === 'mute') {
       setMute(me, !!m.muted);
+    } else if (m.type === 'relay') {
+      const from = Number(m.from);
+      if (m.on && me.relay.size < 100) me.relay.add(from); else me.relay.delete(from);
+      const t = byUserId(from);
+      if (t && t.ws && t.server === me.server) updateRelayNeed(t);
     }
   });
   ws.on('close', () => {
