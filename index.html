@@ -175,15 +175,10 @@ button:active{transform:scale(.98)}
 <script>
 const $ = id => document.getElementById(id);
 let token = new URLSearchParams(location.search).get('t');
-// STUN يكفي لأغلب الشبكات، لكن بعض الشبكات (خصوصاً الجوال) تحتاج TURN كي يتصل كل لاعبين ببعض.
-// Open Relay مجاني وعام (20GB/شهر)، لذا نجربه بعد STUN فقط كـ fallback.
-const ICE = { iceServers: [
-  { urls: 'stun:stun.l.google.com:19302' },
-  { urls: 'stun:stun1.l.google.com:19302' },
-  { urls: 'turn:openrelay.metered.ca:80', username: 'openrelayproject', credential: 'openrelayproject' },
-  { urls: 'turn:openrelay.metered.ca:443', username: 'openrelayproject', credential: 'openrelayproject' },
-  { urls: 'turn:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' },
-] };
+// STUN يكفي لأغلب الشبكات. اللي شبكته تمنع الاتصال المباشر يوصله الصوت عبر سيرفرنا (شوف: الصوت الاحتياطي).
+// لو حطيت TURN خاص فيك في إعدادات Render يوصل هنا تلقائياً.
+const STUN = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }];
+const ICE = { iceServers: STUN };
 
 // ميل البطاقة 3D مع الماوس
 const wrap = document.querySelector('.wrap'), card = $('card');
@@ -240,7 +235,9 @@ $('enable').onclick = async () => {
 
 function connect() {
   ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/?t=' + encodeURIComponent(token));
+  ws.binaryType = 'arraybuffer';
   ws.onmessage = async ev => {
+    if (typeof ev.data !== 'string') { onRelayAudio(ev.data); return; }
     const m = JSON.parse(ev.data);
     if (m.type === 'error') { $('err').textContent = m.msg; }
     else if (m.type === 'kicked') { $('err').textContent = 'طلعت من الماب. ادخل وخذ رابط جديد.'; stream.getTracks().forEach(t => t.stop()); }
@@ -249,8 +246,11 @@ function connect() {
       $('who').textContent = m.me.name + '  (@' + m.me.userId + ')';
       for (const id of Object.keys(pcs)) closePeer(id);   // تنظيف أي اتصالات قديمة بعد إعادة الاتصال
       need.clear();
+      for (const id of Object.keys(relay)) dropRelay(id);
+      setCapture(false);
+      if (Array.isArray(m.ice)) ICE.iceServers = STUN.concat(m.ice);
       lastVol = Date.now();
-      setMuted(false);
+      setMuted(myMuted);              // بعد إعادة الاتصال نبقي حالة الكتم مثل ما كانت
       myId = m.me.userId;
       for (const p of m.peers) { names[p.userId] = p.name; pmute[p.userId] = p.muted; }
       renderPeers();
@@ -268,8 +268,9 @@ function connect() {
       if (m.mode) myMode = m.mode;
       // لو السيرفر قديم وما يرسل قائمة الروابط: نرجع للطريقة القديمة (نتصل بكل اللي نسمعه)
       setLinks(Array.isArray(m.links) ? m.links : Object.keys(vols).filter(id => (vols[id] || 0) > 0));
-      applyVols(); renderPeers();
+      relayTick(); applyVols(); renderPeers();
     }
+    else if (m.type === 'relay-need') { setCapture(m.on); }
     else if (m.type === 'signal') { await onSignal(m.from, m.data); }
   };
   ws.onclose = () => { if (stream && stream.active) setTimeout(connect, 2000); };
@@ -317,19 +318,21 @@ function startPeer(id) {
   const pc = new RTCPeerConnection(ICE);
   pcs[id] = pc;
   const s0 = st[id] || { tries: 0 };
-  st[id] = { polite: Number(myId) > Number(id), makingOffer: false, since: Date.now(), tries: s0.tries || 0 };
+  st[id] = { polite: Number(myId) > Number(id), makingOffer: false, since: Date.now(), tries: s0.tries || 0,
+    sid: Math.random().toString(36).slice(2), rsid: null };
+  const sid = st[id].sid;
   pendingIce[id] = [];
 
   pc.addTrack(currentTrack || stream.getAudioTracks()[0], stream);
-  pc.onicecandidate = e => e.candidate && sig(id, { ice: e.candidate });
+  pc.onicecandidate = e => e.candidate && sig(id, { ice: e.candidate, sid });
 
   pc.onnegotiationneeded = async () => {
     if (pcs[id] !== pc) return;
     try {
       st[id].makingOffer = true;
       await pc.setLocalDescription();
-      sig(id, { sdp: pc.localDescription });
-    } catch {} finally { st[id].makingOffer = false; }
+      sig(id, { sdp: pc.localDescription, sid });
+    } catch {} finally { if (pcs[id] === pc) st[id].makingOffer = false; }
   };
 
   pc.oniceconnectionstatechange = () => {
@@ -348,7 +351,7 @@ function startPeer(id) {
     const s2 = e.streams[0];
     const a = new Audio(); a.srcObject = s2; a.muted = true; a.play().catch(() => {}); // ضروري لكروم
     const src = ctx.createMediaStreamSource(s2), g = ctx.createGain();
-    g.gain.value = vols[id] ?? 0; src.connect(g); g.connect(ctx.destination);
+    g.gain.value = relay[id] ? 0 : (vols[id] ?? 0); src.connect(g); g.connect(ctx.destination);
     nodes[id] = { a, src, g };
   };
   return pc;
@@ -384,22 +387,30 @@ async function flushIce(id, pc) {
 }
 async function handleSignal(from, d) {
   if (!pcs[from]) {
-    if (!d.sdp || d.sdp.type !== 'offer') { (pendingIce[from] = pendingIce[from] || []).push(d.ice); return; }
+    if (!d.sdp || d.sdp.type !== 'offer') return;
     startPeer(from);
   }
-  const pc = pcs[from], s = st[from];
+  let pc = pcs[from], s = st[from];
   if (!pc || !s) return;
 
   if (d.sdp) {
     const collision = d.sdp.type === 'offer' && (s.makingOffer || pc.signalingState !== 'stable');
     if (!s.polite && collision) return;            // الطرف غير المهذب يتجاهل العرض المتضارب
+    if (d.sdp.type === 'answer' && (pc.signalingState !== 'have-local-offer' || (d.to && d.to !== s.sid))) return;  // رد على محاولة قديمة
+    // الطرف الثاني أعاد بناء اتصاله: لازم نبني واحد جديد مثله، القديم ما عاد ينفع
+    if (d.sdp.type === 'offer' && d.sid && s.rsid && s.rsid !== d.sid) {
+      startPeer(from); pc = pcs[from]; s = st[from];
+      if (!pc) return;
+    }
+    if (d.sid) s.rsid = d.sid;
     await pc.setRemoteDescription(d.sdp);
     await flushIce(from, pc);
     if (d.sdp.type === 'offer') {
       await pc.setLocalDescription();
-      sig(from, { sdp: pc.localDescription });
+      sig(from, { sdp: pc.localDescription, sid: s.sid, to: d.sid });
     }
   } else if (d.ice) {
+    if (d.sid && s.rsid && d.sid !== s.rsid) return;   // من محاولة قديمة
     if (pc.remoteDescription) { try { await pc.addIceCandidate(d.ice); } catch {} }
     else (pendingIce[from] = pendingIce[from] || []).push(d.ice);
   }
@@ -408,7 +419,7 @@ async function handleSignal(from, d) {
 // نقفل الاتصال فقط (اللاعب ممكن يرجع يقرب، فنبقي اسمه)
 function closePeer(id) {
   if (pcs[id]) { try { pcs[id].close(); } catch {} }
-  dropAudio(id);
+  dropAudio(id); dropRelay(id, true);
   delete pcs[id]; delete pendingIce[id]; delete queues[id]; delete st[id]; delete dropAt[id];
   need.delete(id);
 }
@@ -450,8 +461,8 @@ setInterval(() => {
     const s = st[id]; if (!s) continue;
     const cs = pc.connectionState;
     if (cs === 'connected') continue;
-    const wait = (s.polite ? 16000 : 10000) + Math.min(s.tries, 4) * 5000;
-    if (cs === 'failed' || now - s.since > wait) {
+    const wait = (s.polite ? 16000 : 10000) + Math.min(s.tries, 10) * 5000;
+    if (now - s.since > (cs === 'failed' ? wait / 2 : wait)) {
       s.tries = (s.tries || 0) + 1;
       startPeer(id);
     }
@@ -459,11 +470,12 @@ setInterval(() => {
 }, 3000);
 
 function applyVols() {
-  for (const id in nodes) nodes[id].g.gain.setTargetAtTime(vols[id] ?? 0, ctx.currentTime, 0.1);
+  for (const id in nodes) nodes[id].g.gain.setTargetAtTime(relay[id] ? 0 : (vols[id] ?? 0), ctx.currentTime, 0.1);
+  for (const id in relay) relay[id].g.gain.setTargetAtTime(vols[id] ?? 0, ctx.currentTime, 0.1);
 }
 function liveLinks() {
   let n = 0;
-  for (const id in pcs) if (pcs[id].connectionState === 'connected') n++;
+  for (const id of need) if (relay[id] || (pcs[id] && pcs[id].connectionState === 'connected')) n++;
   return n;
 }
 const MODE_NAMES = { 1: 'همس (قريب جداً)', 2: 'عادي', 3: 'صياح (بعيد)' };
@@ -487,7 +499,7 @@ function renderPeers() {
   }
   for (const id of ids) {
     const d = document.createElement('div'); d.className = 'peer';
-    const live = pcs[id] && pcs[id].connectionState === 'connected';
+    const live = relay[id] || (pcs[id] && pcs[id].connectionState === 'connected');
     const iHear = (vols[id] ?? 0) > 0;
     const theyHear = (heardBy[id] ?? 0) > 0;
     let tag;
@@ -495,7 +507,7 @@ function renderPeers() {
     else if (pmute[id]) tag = '<small>🔇 كاتم</small>';
     else if (iHear && !theyHear) tag = '<small style="color:#e0a000" title="ارفع مدى صوتك أو اقترب">⬅️ ما يسمعك</small>';
     else if (!iHear && theyHear) tag = '<small style="color:#e0a000" title="هو بعيد أو صوته همس">➡️ ما تسمعه</small>';
-    else tag = '<small>🎤</small>';
+    else tag = relay[id] ? '<small title="الصوت يمر عبر السيرفر">🎤 عبر السيرفر</small>' : '<small>🎤</small>';
     d.innerHTML = `<span></span><div class="bar"><b style="width:${Math.round((vols[id] || 0) * 100)}%"></b></div>${tag}`;
     d.firstChild.textContent = names[id] || id; box.appendChild(d);
   }
@@ -512,6 +524,163 @@ function meter() {
     $('lvl').style.width = myMuted ? '0%' : Math.min(100, m * 1.6) + '%';
     requestAnimationFrame(loop);
   })();
+}
+
+// ================= الصوت الاحتياطي عبر السيرفر =================
+// كل مستمع يراقب بنفسه: هل يوصلني صوت هذا اللاعب مباشرة؟ لو لا، يطلبه من السيرفر.
+// يشتغل بكل اتجاه لحاله، فيعالج "أسمعه وما يسمعني" و"ما نسمع بعض" سوا.
+// ونبقى نحاول المباشر بالخلفية، ولو ضبط نرجع له.
+const relay = {};              // [id] = { g, lp, next, last }
+const flow = {};               // [id] = { since, packets, okAt }
+const RATE = 16000, FRAME = 640;   // 40 ملي ثانية
+let lastPoll = 0;
+
+const STEP = [7,8,9,10,11,12,13,14,16,17,19,21,23,25,28,31,34,37,41,45,50,55,60,66,73,80,88,97,107,118,130,143,157,173,190,209,230,253,279,307,337,371,408,449,494,544,598,658,724,796,876,963,1060,1166,1282,1411,1552,1707,1878,2066,2272,2499,2749,3024,3327,3660,4026,4428,4871,5358,5894,6484,7132,7845,8630,9493,10442,11487,12635,13899,15289,16818,18500,20350,22385,24623,27086,29794,32767];
+const IDX = [-1,-1,-1,-1,2,4,6,8];
+const lim = (v, a, b) => v < a ? a : v > b ? b : v;
+function adpcmStep(s, code) {
+  const step = STEP[s.i];
+  let diff = step >> 3;
+  if (code & 4) diff += step; if (code & 2) diff += step >> 1; if (code & 1) diff += step >> 2;
+  s.p = lim(s.p + (code & 8 ? -diff : diff), -32768, 32767);
+  s.i = lim(s.i + IDX[code & 7], 0, 88);
+  return s.p;
+}
+const enc = { p: 0, i: 0 };
+function encodeFrame(f) {
+  const out = new Uint8Array(4 + f.length / 2), dv = new DataView(out.buffer);
+  dv.setInt16(0, enc.p, true); out[2] = enc.i;
+  for (let k = 0; k < f.length; k++) {
+    let d = Math.round(lim(f[k], -1, 1) * 32767) - enc.p, code = 0, step = STEP[enc.i];
+    if (d < 0) { code = 8; d = -d; }
+    if (d >= step) { code |= 4; d -= step; }
+    if (d >= step >> 1) { code |= 2; d -= step >> 1; }
+    if (d >= step >> 2) code |= 1;
+    adpcmStep(enc, code);
+    out[4 + (k >> 1)] |= k & 1 ? code << 4 : code;
+  }
+  return out;
+}
+function decodeFrame(u8) {
+  const dv = new DataView(u8.buffer, u8.byteOffset), s = { p: dv.getInt16(0, true), i: Math.min(u8[2], 88) };
+  const out = new Float32Array((u8.length - 4) * 2);
+  for (let k = 0; k < out.length; k++) out[k] = adpcmStep(s, k & 1 ? u8[4 + (k >> 1)] >> 4 : u8[4 + (k >> 1)] & 15) / 32768;
+  return out;
+}
+
+// ---- المتكلم: نلتقط الصوت فقط لما السيرفر يقول إن فيه أحد يحتاجه
+const CAPTURE = `
+class CP extends AudioWorkletProcessor {
+  constructor() { super(); this.f = new Float32Array(${FRAME}); this.n = 0; this.a = 0; this.c = 0; this.t = 0; this.r = sampleRate / ${RATE}; }
+  process(inputs) {
+    const x = inputs[0] && inputs[0][0];
+    if (x) for (let i = 0; i < x.length; i++) {
+      this.a += x[i]; this.c++; this.t++;
+      if (this.t >= this.r) {
+        this.t -= this.r; this.f[this.n++] = this.a / this.c; this.a = 0; this.c = 0;
+        if (this.n === ${FRAME}) { this.port.postMessage(this.f.slice()); this.n = 0; }
+      }
+    }
+    return true;
+  }
+}
+registerProcessor('cp', CP);`;
+let cap = null, capModule = null, hang = 0;
+function onFrame(f) {
+  if (myMuted || !ws || ws.readyState !== 1 || ws.bufferedAmount > 32768) return;
+  let m = 0; for (let k = 0; k < f.length; k++) m = Math.max(m, Math.abs(f[k]));
+  if (m > 0.006) hang = 12; else if (hang > 0) hang--; else return;   // ما نرسل السكوت
+  ws.send(encodeFrame(f));
+}
+async function setCapture(on) {
+  if (!on) {
+    if (cap) { const c = cap; cap = null; c.on = false; for (const n of c.nodes) { try { n.disconnect(); } catch {} } }
+    return;
+  }
+  if (cap || !ctx || !stream) return;
+  const c = cap = { on: true, nodes: [] };
+  const src = ctx.createMediaStreamSource(new MediaStream([currentTrack || stream.getAudioTracks()[0]]));
+  const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 7000;
+  const zero = ctx.createGain(); zero.gain.value = 0;
+  src.connect(lp); zero.connect(ctx.destination);
+  c.nodes.push(src, lp, zero);
+  let node;
+  try {
+    capModule = capModule || ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([CAPTURE], { type: 'application/javascript' })));
+    await capModule;
+    if (!c.on) return;
+    node = new AudioWorkletNode(ctx, 'cp', { channelCount: 1, channelCountMode: 'explicit', outputChannelCount: [1] });
+    node.port.onmessage = e => c.on && onFrame(e.data);
+  } catch {                          // متصفح قديم بدون AudioWorklet
+    if (!c.on) return;
+    node = ctx.createScriptProcessor(2048, 1, 1);
+    const f = new Float32Array(FRAME), r = ctx.sampleRate / RATE; let n = 0, a = 0, k = 0, t = 0;
+    node.onaudioprocess = e => {
+      if (!c.on) return;
+      for (const v of e.inputBuffer.getChannelData(0)) {
+        a += v; k++; t++;
+        if (t >= r) { t -= r; f[n++] = a / k; a = k = 0; if (n === FRAME) { onFrame(f); n = 0; } }
+      }
+    };
+  }
+  c.nodes.push(node); lp.connect(node); node.connect(zero);
+}
+
+// ---- المستمع
+function addRelay(id) {
+  if (relay[id]) return;
+  const g = ctx.createGain(), lp = ctx.createBiquadFilter();
+  lp.type = 'lowpass'; lp.frequency.value = 7000;
+  g.gain.value = vols[id] ?? 0; lp.connect(g); g.connect(ctx.destination);
+  relay[id] = { g, lp, next: 0, last: 0 };
+  ws.send(JSON.stringify({ type: 'relay', from: Number(id), on: true }));
+}
+function dropRelay(id, forget) {
+  if (forget) delete flow[id];
+  const r = relay[id]; if (!r) return;
+  delete relay[id];
+  try { r.lp.disconnect(); r.g.disconnect(); } catch {}
+  if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'relay', from: Number(id), on: false }));
+}
+function onRelayAudio(data) {
+  const id = String(new DataView(data).getFloat64(0, true)), r = relay[id];
+  if (!r || !ctx || ctx.state !== 'running') return;
+  const x = decodeFrame(new Uint8Array(data, 8)), sr = ctx.sampleRate;
+  const len = Math.round(x.length * sr / RATE), b = ctx.createBuffer(1, len, sr), y = b.getChannelData(0);
+  const now = Math.ceil(ctx.currentTime * sr);
+  if (r.next < now + sr * 0.01) { r.next = now + Math.round(sr * 0.12); r.last = 0; }   // بداية كلام أو تقطيع: مخزون بسيط
+  else if (r.next > now + sr * 0.6) return;                                             // تأخر زايد: نتجاوز عشان ما يتراكم
+  for (let k = 0; k < len; k++) {
+    const p = (k + 1) * x.length / len - 1, i = Math.floor(p), a = i < 0 ? r.last : x[i];
+    y[k] = a + ((x[i + 1] ?? a) - a) * (p - i);
+  }
+  r.last = x[x.length - 1];
+  const n = ctx.createBufferSource(); n.buffer = b; n.connect(r.lp); n.start(r.next / sr);
+  n.onended = () => n.disconnect();
+  r.next += len;
+}
+// تُستدعى مع كل تحديث من السيرفر (مو مؤقت) عشان تشتغل حتى والصفحة بالخلفية
+async function relayTick() {
+  const now = Date.now();
+  if (!ctx || now - lastPoll < 1400) return;
+  lastPoll = now;
+  if (ctx.state !== 'running') ctx.resume().catch(() => {});
+  for (const id of Object.keys(relay)) if (!need.has(id)) dropRelay(id, true);
+  for (const id of [...need]) {
+    const f = flow[id] = flow[id] || { since: now, packets: 0, okAt: 0, good: 0 };
+    const pc = pcs[id];
+    let packets = 0;
+    if (pc && pc.connectionState === 'connected') {
+      try { (await pc.getStats()).forEach(r => { if (r.type === 'inbound-rtp' && r.kind === 'audio') packets = r.packetsReceived || 0; }); } catch {}
+    }
+    if (flow[id] !== f || !need.has(id)) continue;
+    const moving = packets > 0 && packets !== f.packets && pcs[id] === pc && nodes[id];
+    f.packets = packets;
+    if (moving) { f.okAt = now; f.good++; } else f.good = 0;
+    if (relay[id]) { if (f.good >= 2) dropRelay(id); }
+    else if (now - Math.max(f.since, f.okAt) > 3000 && ws && ws.readyState === 1) addRelay(id);
+  }
+  applyVols();
 }
 
 // ================= تغيير الصوت =================
@@ -645,6 +814,7 @@ async function setEffect(key) {
     track = procTrack;
   }
   fxKey = key; currentTrack = track;
+  if (cap) { setCapture(false); setCapture(true); }
   for (const pc of Object.values(pcs)) pc.getSenders().forEach(s => s.replaceTrack(track).catch(() => {}));
   document.querySelectorAll('#fxGrid .fx').forEach(b => b.classList.toggle('on', b.dataset.k === key));
 }
@@ -672,6 +842,7 @@ $('fxMon').onclick = async () => {
 setInterval(() => {
   if (!ctx || Date.now() - lastVol < 4000) return;
   for (const id in nodes) nodes[id].g.gain.setTargetAtTime(0, ctx.currentTime, 0.1);
+  for (const id in relay) relay[id].g.gain.setTargetAtTime(0, ctx.currentTime, 0.1);
 }, 1000);
 </script>
 </body>
